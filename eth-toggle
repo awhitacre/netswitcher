@@ -1,0 +1,135 @@
+#!/usr/bin/env bash
+#
+# eth-toggle-nm.sh
+# Switch Raspberry Pi wired Ethernet between STATIC IP and DHCP using NetworkManager (nmcli)
+# For Raspberry Pi OS Bookworm / Debian 12
+#
+# Save as: /usr/local/bin/eth-toggle
+# chmod +x /usr/local/bin/eth-toggle
+# Run with sudo
+#
+
+set -euo pipefail
+
+# ================ CONFIGURATION ================
+
+CONNECTION_NAME="Wired connection 1"   # ← usually this on fresh Bookworm install
+INTERFACE="eth0"
+
+# Change these to match your network!
+STATIC_IP="172.29.18.227/24"
+GATEWAY="172.29.18.1"
+DNS="172.29.12.12 172.29.12.13"
+
+# ===============================================
+
+usage() {
+    cat << EOF
+Usage: $(basename "$0") [static|dhcp|toggle|status]
+
+Commands:
+  static     → set static IP (${STATIC_IP%/*})
+  dhcp       → switch to DHCP (automatic)
+  toggle     → switch to the opposite mode
+  status     → show current IP / method
+
+Run with sudo.
+EOF
+    exit 1
+}
+
+check_root() {
+    [[ $EUID -eq 0 ]] || { echo "Run with sudo"; exit 1; }
+}
+
+connection_exists() {
+    nmcli connection show "$CONNECTION_NAME" &>/dev/null || {
+        echo "Error: Connection '$CONNECTION_NAME' not found."
+        echo "Run: nmcli connection show"
+        echo "Then update CONNECTION_NAME= in the script."
+        exit 1
+    }
+}
+
+is_static() {
+    local method
+    method=$(nmcli -g ipv4.method connection show "$CONNECTION_NAME")
+    [[ "$method" = "manual" ]]
+}
+
+set_static() {
+    echo "Setting static IP: $STATIC_IP  gateway: $GATEWAY"
+
+    nmcli connection modify "$CONNECTION_NAME" \
+        ipv4.method manual \
+        ipv4.addresses "$STATIC_IP" \
+        ipv4.gateway   "$GATEWAY" \
+        ipv4.dns       "$DNS"
+
+    nmcli connection up "$CONNECTION_NAME"
+    echo "Static configuration applied."
+}
+
+set_dhcp() {
+    echo "Switching to DHCP..."
+
+    nmcli connection modify "$CONNECTION_NAME" \
+        ipv4.method auto \
+        ipv4.addresses "" \
+        ipv4.gateway "" \
+        ipv4.dns ""
+
+    nmcli connection up "$CONNECTION_NAME"
+    echo "DHCP configuration applied."
+}
+
+show_status() {
+    echo "Status of connection: $CONNECTION_NAME"
+    echo "──────────────────────────────────────"
+    nmcli -f GENERAL.DEVICES,GENERAL.STATE,IP4.ADDRESS,IP4.GATEWAY,IP4.DNS connection show "$CONNECTION_NAME"
+    echo
+    echo -n "Current mode: "
+    is_static && echo "STATIC" || echo "DHCP"
+    echo
+    ip -4 addr show dev "$INTERFACE" | grep -E 'inet '
+    ip route show dev "$INTERFACE" | grep default || true
+}
+
+# ──────────────────────────────────────────────
+
+check_root
+connection_exists
+
+case "${1:-}" in
+    status)
+        show_status
+        exit 0
+        ;;
+
+    static)
+        set_static
+        ;;
+
+    dhcp)
+        set_dhcp
+        ;;
+
+    toggle)
+        if is_static; then
+            echo "Currently static → switching to DHCP"
+            set_dhcp
+        else
+            echo "Currently DHCP → switching to static"
+            set_static
+        fi
+        ;;
+
+    *)
+        usage
+        ;;
+esac
+
+# Quick confirmation
+sleep 1.5
+echo -e "\nCurrent status:"
+show_status | head -n 12
